@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { handleIncoming } from '@/lib/tickets';
+import { handleIncoming, logWebhookAttempt } from '@/lib/tickets';
 
 // Paste this URL in Chatomatic webhook settings:
 //   https://YOUR-CRM-DOMAIN/api/webhooks/chatomatic
@@ -42,6 +42,8 @@ export async function POST(req) {
     return NextResponse.json({ ok: true, ignored: true, action: 'empty_ping' });
   }
   const result = await handleIncoming(body, 'WhatsApp');
+  console.log('[chatomatic-webhook]', JSON.stringify({ keys: Object.keys(body || {}), ok: result.ok, action: result.action, error: result.error, ticketId: result.ticketId, awb: result.awb, storage: result.storage }));
+  await logWebhookAttempt({ at: new Date().toISOString(), body, result });
   // Always 200 for unknown/test payloads so Chatomatic verification and
   // retries do not fail; only real messages create tickets.
   return NextResponse.json(result, { status: 200 });
