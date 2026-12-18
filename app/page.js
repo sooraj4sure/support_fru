@@ -12,6 +12,11 @@ const presets = [
   ['NDR Hindi', 'Delivery wala bola address galat hai, lekin address sahi hai. AWB 9876543210987, dobara bhejo.'],
 ];
 
+const initials = (name='?') => name.split(' ').filter(Boolean).slice(0,2).map(w=>w[0].toUpperCase()).join('') || '?';
+const timeAgo = (iso) => { if(!iso) return ''; const m=Math.max(0,Math.floor((Date.now()-new Date(iso))/60000)); if(m<1) return 'just now'; if(m<60) return m+'m ago'; const h=Math.floor(m/60); if(h<24) return h+'h ago'; return Math.floor(h/24)+'d ago'; };
+const windowLeft = (iso) => { if(!iso) return ''; const ms=new Date(iso)-Date.now(); if(ms<=0) return 'Reply window closed - template needed'; const h=Math.floor(ms/3600000), m=Math.floor(ms%3600000/60000); return `Reply window: ${h}h ${m}m left`; };
+const stageOf = (t) => t.status==='Sent'||t.status==='Closed' ? 4 : t.status==='Waiting for AWB' ? 2 : 3;
+
 export default function Page() {
   const [tickets, setTickets] = useState(demoTickets);
   const [selectedId, setSelectedId] = useState('DEMO-1');
@@ -22,6 +27,9 @@ export default function Page() {
   const [manualAwb, setManualAwb] = useState('');
   const [sim, setSim] = useState({ name: 'Demo Customer', phone: '919800000099', message: presets[0][1] });
   const [busy, setBusy] = useState(false);
+  const [auto, setAuto] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState('');
+  const [simOpen, setSimOpen] = useState(true);
 
   async function load() {
     try {
@@ -32,8 +40,10 @@ export default function Page() {
         setSelectedId((cur) => (d.tickets.some((t) => t.id === cur) ? cur : d.tickets[0].id));
       }
     } catch {}
+    setLastUpdated(new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}));
   }
   useEffect(() => { load(); }, []);
+  useEffect(() => { if(!auto) return; const id=setInterval(load,15000); return ()=>clearInterval(id); }, [auto]);
 
   const selected = tickets.find((t) => t.id === selectedId) || tickets[0];
   const counts = useMemo(() => ({
@@ -80,8 +90,13 @@ export default function Page() {
     try {
       const r = await fetch('/api/claude-draft', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(t) });
       const d = await r.json();
-      setDrafts((x) => ({ ...x, [t.id]: d.draft }));
-      setNotice('Draft ready (' + d.source + '). Edit it, then press Send this msg.');
+      setNotice('Claude is drafting...');
+      let i = 0; const full = d.draft || '';
+      const timer = setInterval(() => {
+        i += 4;
+        setDrafts((x) => ({ ...x, [t.id]: full.slice(0, i) }));
+        if (i >= full.length) { clearInterval(timer); setNotice('Draft ready (' + d.source + '). Edit it, then press Send this msg.'); }
+      }, 14);
     } catch { setNotice('Draft failed, write reply manually.'); }
     setBusy(false);
   }
@@ -110,19 +125,25 @@ export default function Page() {
 
   return (<>
     <header>
-      <div><h1>FR U Logistics — Support Only</h1><div className="sub">WhatsApp / Email tickets · AI summary by Claude · Human sends reply</div></div>
-      <button className="btn" onClick={load}>Refresh tickets</button>
+      <div className="brand"><div className="logo">FR</div><div><h1>FR U Logistics — Support</h1><div className="sub">WhatsApp / Email tickets · AI summary by Claude · Human sends reply</div></div></div>
+      <div className="head-actions">
+        <span className={'live-dot' + (auto ? ' on' : '')}></span>
+        <span className="sub">{auto ? 'Live auto-refresh' : 'Auto-refresh off'}{lastUpdated ? ' · ' + lastUpdated : ''}</span>
+        <button className="btn ghost" onClick={() => setAuto(!auto)}>{auto ? 'Pause live' : 'Go live'}</button>
+        <button className="btn ghost" onClick={load}>Refresh tickets</button>
+      </div>
     </header>
     <div className="wrap">
       {notice && <div className="notice">{notice}</div>}
       <div className="kpis">
-        {[['Open tickets', counts.open], ['Waiting for AWB', counts.waitAwb], ['High priority', counts.high], ['Sent / Closed', counts.done]].map(([l, n]) => (
-          <div className="kpi" key={l}><div className="n">{n}</div><div className="l">{l}</div></div>
+        {[['Open tickets', counts.open, '◉'], ['Waiting for AWB', counts.waitAwb, '◎'], ['High priority', counts.high, '▲'], ['Sent / Closed', counts.done, '✓']].map(([l, n, icon], i) => (
+          <div className="kpi" key={l} style={{animationDelay: (i*70)+'ms'}}><div className="kpi-icon">{icon}</div><div><div className="n">{n}</div><div className="l">{l}</div></div></div>
         ))}
       </div>
 
-      <div className="card">
-        <h2>Simulate incoming WhatsApp message</h2>
+      <div className="card sim-card">
+        <div className="card-head"><h2>Simulate incoming WhatsApp message</h2><button className="chip" onClick={() => setSimOpen(!simOpen)}>{simOpen ? 'Hide' : 'Show'}</button></div>
+        {simOpen && <>
         <p className="small">Real flow: Chatomatic webhook sends customer message here automatically. Test the same flow now:</p>
         <div>{presets.map(([label, text]) => <button key={label} className="chip preset" onClick={() => setSim({ ...sim, message: text })}>{label}</button>)}</div>
         <div className="row">
@@ -130,7 +151,8 @@ export default function Page() {
           <label>WhatsApp number<input value={sim.phone} onChange={(e) => setSim({ ...sim, phone: e.target.value })} /></label>
         </div>
         <label>Customer real message<textarea value={sim.message} onChange={(e) => setSim({ ...sim, message: e.target.value })} /></label>
-        <button className="btn primary" disabled={busy} onClick={simulate}>Receive message → Create ticket</button>
+        <button className="btn primary" disabled={busy} onClick={simulate}>{busy ? 'Creating ticket...' : 'Receive message → Create ticket'}</button>
+        </>}
       </div>
 
       <div className="layout">
@@ -143,19 +165,24 @@ export default function Page() {
           {visible.length === 0 && <p className="small">No tickets in this filter.</p>}
           {visible.map((t) => (
             <button key={t.id} className={'ticket' + (selected && t.id === selected.id ? ' sel' : '')} onClick={() => setSelectedId(t.id)}>
-              <b>{t.client}</b> · {t.awb}<br />
+              <span className="avatar">{initials(t.client)}</span>
+              <span className="ticket-main"><b>{t.client}</b> · {t.awb} <span className="small">{timeAgo(t.createdAt)}</span><br />
               <span className={badgeClass(t)}>{t.status}</span>
               <span className="badge">{t.category}</span>
               {t.priority === 'High' && <span className="badge high">High</span>}
               <span className="badge">{t.channel}</span>
-              <div className="small">{t.summary || t.message}</div>
+              <span className="small ticket-summary">{t.summary || t.message}</span></span>
             </button>
           ))}
         </div>
 
         {selected && (
-          <div className="card">
-            <h2>{selected.client} — {selected.awb}</h2>
+          <div className="card detail" key={selected.id}>
+            <div className="detail-head"><span className="avatar big">{initials(selected.client)}</span><div><h2>{selected.client} — {selected.awb}</h2><div className="small">{windowLeft(selected.replyWindowExpiresAt)}</div></div></div>
+            <div className="steps">{['Received','AI summary','Support reply','Sent'].map((label,i)=>(
+              <div key={label} className={'step' + (stageOf(selected) > i ? ' done' : '') + (stageOf(selected) === i+1 ? ' current' : '')}><span className="step-dot">{stageOf(selected) > i+1 || selected.status==='Sent' && i===3 ? '✓' : i+1}</span>{label}</div>
+            ))}</div>
+            <div className="progress"><div className="progress-bar" style={{width: (stageOf(selected)/4*100)+'%'}}></div></div>
             <span className={badgeClass(selected)}>{selected.status}</span>
             <span className="badge">{selected.category}</span>
             {selected.priority === 'High' && <span className="badge high">High priority</span>}
