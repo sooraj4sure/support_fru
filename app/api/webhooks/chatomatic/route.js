@@ -16,7 +16,7 @@ function secretOk(req) {
 // must echo the challenge value back as plain text.
 export async function GET(req) {
   const url = new URL(req.url);
-  const challenge = url.searchParams.get('hub.challenge') || url.searchParams.get('challenge');
+  const challenge = url.searchParams.get('hub.challenge') || url.searchParams.get('challenge') || url.searchParams.get('validationToken');
   if (challenge) {
     return new NextResponse(challenge, { status: 200, headers: { 'content-type': 'text/plain' } });
   }
@@ -24,19 +24,25 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
-  if (!secretOk(req)) return NextResponse.json({ ok: false, error: 'Bad webhook secret' }, { status: 401 });
   let body;
   const raw = await req.text().catch(() => '');
   try { body = JSON.parse(raw); } catch {
     // Accept form-encoded verification/message posts too.
     body = Object.fromEntries(new URLSearchParams(raw));
-    if (!Object.keys(body).length) return NextResponse.json({ ok: false, error: 'Body must be JSON' }, { status: 400 });
   }
   // Verification challenge sent in POST body: echo it back.
-  const challenge = body?.challenge || body?.hub?.challenge || body?.['hub.challenge'];
+  // Done before secret check: verification requests may be unsigned or
+  // may drop the ?secret= query string.
+  const challenge = body?.challenge || body?.hub?.challenge || body?.['hub.challenge'] || body?.validationToken;
   if (challenge && !body.message && !body.text && !body.body) {
     return NextResponse.json({ challenge });
   }
+  if (!secretOk(req)) return NextResponse.json({ ok: false, error: 'Bad webhook secret' }, { status: 401 });
+  if (!body || !Object.keys(body).length) {
+    return NextResponse.json({ ok: true, ignored: true, action: 'empty_ping' });
+  }
   const result = await handleIncoming(body, 'WhatsApp');
-  return NextResponse.json(result, { status: result.ok ? 200 : 422 });
+  // Always 200 for unknown/test payloads so Chatomatic verification and
+  // retries do not fail; only real messages create tickets.
+  return NextResponse.json(result, { status: 200 });
 }
